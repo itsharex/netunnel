@@ -319,38 +319,70 @@ fn agent_runtime_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     Ok(dir.join("agent_runtime.json"))
 }
 
+fn write_json_file<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("无法确定配置文件目录：{}", path.display()))?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+
+    let content = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
+    let temporary_path = parent.join(format!(
+        ".{}.{}.tmp",
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("netunnel"),
+        uuid::Uuid::new_v4()
+    ));
+    let write_result = (|| -> Result<(), String> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary_path)
+            .map_err(|e| e.to_string())?;
+        file.write_all(&content).map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
+
+        if path.exists() {
+            fs::remove_file(path).map_err(|e| e.to_string())?;
+        }
+        fs::rename(&temporary_path, path).map_err(|e| e.to_string())
+    })();
+
+    if write_result.is_err() {
+        let _ = fs::remove_file(&temporary_path);
+    }
+    write_result
+}
+
+fn read_agent_id_file(path: &Path) -> Result<Option<String>, String> {
+    if !path.exists() {
+        return Ok(None);
+    }
+
+    let content = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    Ok(serde_json::from_str::<serde_json::Value>(&content)
+        .ok()
+        .and_then(|value| value.get("agentId")?.as_str().map(str::to_string))
+        .filter(|id| !id.trim().is_empty()))
+}
+
 #[tauri::command]
 fn get_or_create_agent_id(app: tauri::AppHandle) -> Result<String, String> {
     let path = agent_id_path(&app)?;
-    if path.exists() {
-        let content = fs::read_to_string(&path).map_err(|e| e.to_string())?;
-        let id: serde_json::Value = serde_json::from_str(&content).map_err(|e| e.to_string())?;
-        id.get("agentId")
-            .and_then(|v| v.as_str())
-            .map(String::from)
-            .ok_or_else(|| "agent_id.json 格式无效".to_string())
-    } else {
-        let id = uuid::Uuid::new_v4().to_string();
-        let json = serde_json::json!({ "agentId": id });
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let content = serde_json::to_string_pretty(&json).map_err(|e| e.to_string())?;
-        fs::write(&path, content).map_err(|e| e.to_string())?;
-        Ok(id)
+    if let Some(id) = read_agent_id_file(&path)? {
+        return Ok(id);
     }
+
+    let id = uuid::Uuid::new_v4().to_string();
+    write_json_file(&path, &serde_json::json!({ "agentId": id }))?;
+    Ok(id)
 }
 
 #[tauri::command]
 fn reset_agent_id(app: tauri::AppHandle) -> Result<String, String> {
     let path = agent_id_path(&app)?;
     let id = uuid::Uuid::new_v4().to_string();
-    let json = serde_json::json!({ "agentId": id });
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let content = serde_json::to_string_pretty(&json).map_err(|e| e.to_string())?;
-    fs::write(&path, content).map_err(|e| e.to_string())?;
+    write_json_file(&path, &serde_json::json!({ "agentId": id }))?;
     Ok(id)
 }
 
@@ -361,20 +393,14 @@ fn read_persisted_agent_pid(app: &tauri::AppHandle) -> Result<Option<u32>, Strin
     }
 
     let content = fs::read_to_string(&path).map_err(|e| e.to_string())?;
-    let runtime: PersistedAgentRuntime =
-        serde_json::from_str(&content).map_err(|e| e.to_string())?;
-    Ok(runtime.pid)
+    Ok(serde_json::from_str::<PersistedAgentRuntime>(&content)
+        .ok()
+        .and_then(|runtime| runtime.pid))
 }
 
 fn persist_agent_pid(app: &tauri::AppHandle, pid: Option<u32>) -> Result<(), String> {
     let path = agent_runtime_path(app)?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-
-    let content = serde_json::to_string_pretty(&PersistedAgentRuntime { pid })
-        .map_err(|e| e.to_string())?;
-    fs::write(&path, content).map_err(|e| e.to_string())
+    write_json_file(&path, &PersistedAgentRuntime { pid })
 }
 
 fn clear_persisted_agent_pid(app: &tauri::AppHandle) -> Result<(), String> {

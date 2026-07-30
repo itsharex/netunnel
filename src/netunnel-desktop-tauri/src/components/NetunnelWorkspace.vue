@@ -6,7 +6,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { runtimeEnv } from '@/config/env'
 import { registerAgent } from '@/services/agents'
 import { createApiClient } from '@/services/api'
-import { manualRecharge, settleBilling } from '@/services/billing'
+import { settleBilling } from '@/services/billing'
 import { fetchDashboardSummary } from '@/services/dashboard'
 import { bootstrapDevelopmentUser as createDevUser } from '@/services/dev'
 import { fetchPlatformConfig } from '@/services/platform'
@@ -55,8 +55,6 @@ const tunnels = ref<Tunnel[]>([])
 const domainRoutes = ref<Record<string, DomainRoute[]>>({})
 const usageConnections = ref<UsageConnection[]>([])
 const usageTraffic = ref<UsageTrafficBucket[]>([])
-const rechargeAmount = ref(persisted?.rechargeAmount ?? '0.5000')
-const rechargeRemark = ref(persisted?.rechargeRemark ?? 'desktop manual recharge')
 const usageLimit = ref(persisted?.usageLimit ?? '10')
 const usageHours = ref(persisted?.usageHours ?? '24')
 const usageTunnelId = ref(persisted?.usageTunnelId ?? '')
@@ -137,7 +135,7 @@ const agentForm = reactive({
 })
 
 watch(
-  [baseUrl, userId, accessToken, rechargeAmount, rechargeRemark, usageLimit, usageHours, usageTunnelId],
+  [baseUrl, userId, accessToken, usageLimit, usageHours, usageTunnelId],
   () => {
     if (typeof window === 'undefined') return
     window.localStorage.setItem(
@@ -146,8 +144,6 @@ watch(
         baseUrl: baseUrl.value,
         userId: userId.value,
         accessToken: accessToken.value,
-        rechargeAmount: rechargeAmount.value,
-        rechargeRemark: rechargeRemark.value,
         usageLimit: usageLimit.value,
         usageHours: usageHours.value,
         usageTunnelId: usageTunnelId.value,
@@ -453,17 +449,6 @@ async function saveHostTunnelAction() {
   }
 }
 
-async function submitRecharge() {
-  await mutate(
-    () => manualRecharge(apiClient.value, {
-      user_id: userId.value,
-      amount: rechargeAmount.value,
-      remark: rechargeRemark.value,
-    }),
-    '充值成功，数据已刷新。',
-  )
-}
-
 async function mutate(requestFn: () => Promise<any>, successMessage: string, updateUserId = false) {
   loading.value = true
   resetStatus()
@@ -627,6 +612,14 @@ type ProbeResult = {
   message: string
 }
 
+type RuntimeStatus = {
+  bridge?: {
+    data_session?: {
+      per_agent_streams?: Record<string, number>
+    }
+  }
+}
+
 async function runTunnelDebug(tunnel: Tunnel) {
   debugRunning.value = true
   debugLogs.value = []
@@ -683,32 +676,51 @@ async function runTunnelDebug(tunnel: Tunnel) {
     }
   }
 
-  if (isLocalTunnel(tunnel)) {
+  const localTunnel = isLocalTunnel(tunnel)
+  if (localTunnel) {
     pushDebugLog('success', '该隧道绑定的是本机 Agent')
   } else {
-    pushDebugLog('info', `该隧道绑定的不是当前本机 Agent，agent_id=${tunnel.agent_id}`)
+    pushDebugLog('error', `该隧道绑定的不是当前本机 Agent，agent_id=${tunnel.agent_id}`)
+    pushDebugLog('warn', `当前本机 Agent ID：${registeredAgentId.value || '尚未注册'}`)
+    pushDebugLog('warn', '如果服务就在这台电脑上，请编辑该隧道并直接保存，使其重新绑定当前本机 Agent。')
+  }
+
+  try {
+    const runtime = await apiClient.value.request<RuntimeStatus>('/api/v1/runtime/status')
+    const connectedAgents = runtime.bridge?.data_session?.per_agent_streams ?? {}
+    if (Object.prototype.hasOwnProperty.call(connectedAgents, tunnel.agent_id)) {
+      pushDebugLog('success', `绑定 Agent 的数据会话已连接，agent_id=${tunnel.agent_id}`)
+    } else {
+      pushDebugLog('error', `绑定 Agent 没有连接服务端 Bridge，外部连接无法转发，agent_id=${tunnel.agent_id}`)
+    }
+  } catch (error) {
+    pushDebugLog('warn', `无法读取绑定 Agent 的数据会话状态：${String(error)}`)
   }
 
   if (isTauri()) {
-    try {
-      const localProbe = await invoke<ProbeResult>('probe_tcp_endpoint', {
-        host: tunnel.local_host,
-        port: tunnel.local_port,
-      })
-      pushDebugLog(localProbe.ok ? 'success' : 'error', `本地端口检查 ${localProbe.address}：${localProbe.message}`)
-    } catch (error) {
-      pushDebugLog('error', `本地端口检查失败：${String(error)}`)
-    }
-
-    try {
-      const status = await invoke<NativeAgentStatus>('agent_status')
-      if (status.running) {
-        pushDebugLog('success', `本地 Agent 运行中，pid=${status.pid ?? '--'}`)
-      } else {
-        pushDebugLog('warn', `本地 Agent 未运行，lastExit=${status.lastExit ?? '--'}`)
+    if (localTunnel) {
+      try {
+        const localProbe = await invoke<ProbeResult>('probe_tcp_endpoint', {
+          host: tunnel.local_host,
+          port: tunnel.local_port,
+        })
+        pushDebugLog(localProbe.ok ? 'success' : 'error', `本地端口检查 ${localProbe.address}：${localProbe.message}`)
+      } catch (error) {
+        pushDebugLog('error', `本地端口检查失败：${String(error)}`)
       }
-    } catch (error) {
-      pushDebugLog('error', `读取本地 Agent 状态失败：${String(error)}`)
+
+      try {
+        const status = await invoke<NativeAgentStatus>('agent_status')
+        if (status.running) {
+          pushDebugLog('success', `本地 Agent 运行中，pid=${status.pid ?? '--'}`)
+        } else {
+          pushDebugLog('warn', `本地 Agent 未运行，lastExit=${status.lastExit ?? '--'}`)
+        }
+      } catch (error) {
+        pushDebugLog('error', `读取本地 Agent 状态失败：${String(error)}`)
+      }
+    } else {
+      pushDebugLog('info', '跳过当前电脑的本地端口和 Agent 进程检查，因为它们不属于该隧道绑定的 Agent。')
     }
 
     for (const target of targets) {
@@ -720,7 +732,10 @@ async function runTunnelDebug(tunnel: Tunnel) {
           const [host, portText] = target.split(':')
           const port = Number(portText)
           const result = await invoke<ProbeResult>('probe_tcp_endpoint', { host, port })
-          pushDebugLog(result.ok ? 'success' : 'error', `外部映射检查 ${result.address}：${result.message}`)
+          pushDebugLog(
+            result.ok ? 'success' : 'error',
+            `服务端监听检查 ${result.address}：${result.message}${result.ok ? '（仅表示端口已监听，不代表已成功转发到本地服务）' : ''}`,
+          )
         }
       } catch (error) {
         pushDebugLog('error', `外部映射检查失败 ${target}：${String(error)}`)
@@ -742,7 +757,11 @@ async function runTunnelDebug(tunnel: Tunnel) {
     pushDebugLog('success', `当前用户：${store.session.userId}`)
   }
 
-  pushDebugLog('info', '诊断完成。若隧道无法访问，请继续检查本地服务是否真的在监听该端口。')
+  if (!localTunnel) {
+    pushDebugLog('error', '诊断完成：当前首要问题是隧道未绑定本机 Agent。请编辑隧道并保存后重新测试。')
+  } else {
+    pushDebugLog('info', '诊断完成。若隧道仍无法访问，请根据上面的绑定 Agent 数据会话和本地端口结果继续排查。')
+  }
   debugRunning.value = false
 }
 

@@ -55,4 +55,4 @@
 
 - 想继续了解功能范围：进入 [使用文档](../docs/README.md)
 - 想看具体使用场景：进入 [场景教程](../tutorials/README.md)
-- 想先看价格：进入 [定价说明](../pricing/README.md)
+- 想了解使用政策：进入 [免费使用](../pricing/README.md)

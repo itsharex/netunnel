@@ -818,32 +818,6 @@ watch(
             </p>
           </div>
 
-          <div class="rounded-xl border border-[var(--line)] bg-[var(--surface)] p-4">
-            <div class="flex items-center justify-between gap-3">
-              <p class="text-xs text-[var(--text-muted)]">剩余流量</p>
-              <button
-                class="text-xs font-medium text-sky-600 transition-colors hover:text-sky-500"
-                type="button"
-                @click="openBusinessRecordsDialog"
-              >
-                明细
-              </button>
-            </div>
-            <p class="mt-1 text-xl font-bold">
-              {{ remainingTrafficLabel }}
-            </p>
-            <p class="mt-2 text-xs text-[var(--text-soft)]">
-              不限额到期时间：{{ expiryLabel }}
-            </p>
-            <p class="mt-1 text-xs text-[var(--text-soft)]">
-              套餐有效期内优先使用套餐，不扣减剩余流量余额。
-            </p>
-          </div>
-
-          <button class="w-full rounded-xl bg-[var(--brand)] py-3 text-sm font-semibold text-white shadow-lg transition-all hover:opacity-90 active:scale-[0.98]" type="button" @click="openRechargeDialog">
-            充值 / 购买套餐
-          </button>
-
         </div>
       </div>
 

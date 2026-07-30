@@ -81,6 +81,21 @@ where user_id = $1`
 	return ok, nil
 }
 
+func (r *BillingRepository) CurrentMonthUsageBytes(ctx context.Context, userID string) (int64, error) {
+	const query = `
+select coalesce(sum(total_bytes), 0)
+from traffic_usages
+where user_id = $1
+  and bucket_time >= date_trunc('month', now())
+  and bucket_time < date_trunc('month', now()) + interval '1 month'`
+
+	var usedBytes int64
+	if err := r.db.QueryRowContext(ctx, query, userID).Scan(&usedBytes); err != nil {
+		return 0, fmt.Errorf("query current month usage: %w", err)
+	}
+	return usedBytes, nil
+}
+
 func (r *BillingRepository) GetBillingProfile(ctx context.Context, userID string) (*BillingProfile, error) {
 	account, err := r.EnsureAccount(ctx, userID)
 	if err != nil {
@@ -445,122 +460,14 @@ func (r *BillingRepository) SettleUsage(ctx context.Context, userID string) (*Se
 		return result, nil
 	}
 
-	billableBytes := chargedBytes
-	includedBytes := int64(0)
-	if billing.subscription != nil {
-		if err = r.advanceSubscriptionPeriodIfNeeded(ctx, tx, billing.subscription, billing.rule); err != nil {
-			return nil, err
-		}
-		result.Subscription = billing.subscription
-
-		if billing.rule.IsUnlimited {
-			includedBytes = chargedBytes
-			billableBytes = 0
-		} else {
-			remaining := billing.rule.IncludedTrafficBytes - billing.subscription.CurrentPeriodUsedBytes
-			if remaining < 0 {
-				remaining = 0
-			}
-			if remaining > chargedBytes {
-				remaining = chargedBytes
-			}
-			includedBytes = remaining
-			billableBytes = chargedBytes - remaining
-		}
-	}
-	result.IncludedBytes = includedBytes
-	result.BillableBytes = billableBytes
-
-	if billableBytes > 0 {
-		chargeAmount, err := r.calculateChargeAmount(ctx, tx, billableBytes, billing.rule.PricePerGB)
-		if err != nil {
-			return nil, err
-		}
-		result.ChargeAmount = chargeAmount
-	}
-
-	if billableBytes > 0 && !isZeroAmount(result.ChargeAmount) {
-		chargeBytes, err := r.balanceAmountToBytes(ctx, tx, result.ChargeAmount)
-		if err != nil {
-			return nil, fmt.Errorf("convert settle charge to bytes: %w", err)
-		}
-
-		enough, err := r.accountHasEnoughBalance(ctx, tx, userID, chargeBytes)
-		if err != nil {
-			return nil, err
-		}
-		if !enough {
-			return nil, fmt.Errorf("insufficient balance")
-		}
-
-		after, err := r.updateAccountBalance(ctx, tx, userID, chargeBytes, false)
-		if err != nil {
-			return nil, fmt.Errorf("update settle account: %w", err)
-		}
-		result.Account = *after
-
-		remark := fmt.Sprintf(
-			"traffic settlement bytes=%d billable_bytes=%d included_bytes=%d",
-			chargedBytes,
-			billableBytes,
-			includedBytes,
-		)
-		item, err := r.insertAccountTransaction(ctx, tx, createTransactionParams{
-			UserID:              userID,
-			AccountID:           after.ID,
-			RecordType:          "traffic_settlement",
-			ChangeAmount:        negateNumericString(chargeBytes),
-			TrafficBefore:       before.Balance,
-			TrafficAfter:        after.Balance,
-			RelatedResourceType: "traffic_usage",
-			TrafficBytes:        chargedBytes,
-			BillableBytes:       billableBytes,
-			Description:         remark,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("insert settle transaction: %w", err)
-		}
-		result.Transaction = item
-	}
-
-	if billing.subscription != nil && includedBytes > 0 {
-		if result.Transaction == nil {
-			item, err := r.insertAccountTransaction(ctx, tx, createTransactionParams{
-				UserID:              userID,
-				AccountID:           before.ID,
-				RecordType:          "subscription_traffic_settlement",
-				ChangeAmount:        "0",
-				TrafficBefore:       before.Balance,
-				TrafficAfter:        before.Balance,
-				RelatedResourceType: "traffic_usage",
-				TrafficBytes:        chargedBytes,
-				BillableBytes:       billableBytes,
-				PackageExpiresAt:    billing.subscription.ExpiresAt,
-				Description: fmt.Sprintf(
-					"subscription traffic bytes=%d included_bytes=%d expires_at=%v",
-					chargedBytes,
-					includedBytes,
-					billing.subscription.ExpiresAt,
-				),
-			})
-			if err != nil {
-				return nil, fmt.Errorf("insert subscription usage transaction: %w", err)
-			}
-			result.Transaction = item
-		}
-
-		if err = r.updateSubscriptionUsage(ctx, tx, billing.subscription.ID, billing.subscription.CurrentPeriodUsedBytes+includedBytes); err != nil {
-			return nil, err
-		}
-		billing.subscription.CurrentPeriodUsedBytes += includedBytes
-		result.Subscription = billing.subscription
-	}
-
+	// Traffic is currently covered by the per-user monthly free quota. Keep the
+	// billed cursor current without charging legacy balances or subscriptions.
+	result.IncludedBytes = chargedBytes
 	if err = r.markUsageBilled(ctx, tx, userID); err != nil {
 		return nil, err
 	}
 	if err = tx.Commit(); err != nil {
-		return nil, fmt.Errorf("commit settle tx: %w", err)
+		return nil, fmt.Errorf("commit free quota settle tx: %w", err)
 	}
 	return result, nil
 }

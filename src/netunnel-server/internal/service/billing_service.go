@@ -14,6 +14,9 @@ import (
 )
 
 var ErrInsufficientBalance = fmt.Errorf("insufficient balance")
+var ErrMonthlyTrafficQuotaExceeded = fmt.Errorf("monthly traffic quota exceeded")
+
+const MonthlyTrafficQuotaBytes int64 = 2 * 1024 * 1024 * 1024
 
 type BillingService struct {
 	billing *repository.BillingRepository
@@ -178,19 +181,12 @@ func (s *BillingService) AuthorizeTunnelOpen(ctx context.Context, userID string)
 	if userID == "" {
 		return fmt.Errorf("%w: user_id is required", ErrInvalidArgument)
 	}
-	profile, err := s.billing.GetBillingProfile(ctx, userID)
+	usedBytes, err := s.billing.CurrentMonthUsageBytes(ctx, userID)
 	if err != nil {
 		return err
 	}
-	if profile.Subscription != nil || profile.PricingRule.IsUnlimited || profile.PricingRule.PricePerGB == "0" || profile.PricingRule.PricePerGB == "0.0000" {
-		return nil
-	}
-	ok, err := s.billing.AccountHasPositiveBalance(ctx, userID)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return ErrInsufficientBalance
+	if usedBytes >= MonthlyTrafficQuotaBytes {
+		return ErrMonthlyTrafficQuotaExceeded
 	}
 	return nil
 }

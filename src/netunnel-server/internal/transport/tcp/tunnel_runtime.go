@@ -295,7 +295,7 @@ func (r *Runtime) handleRemoteConn(ctx context.Context, tunnel domain.Tunnel, re
 	progressCtx, stopProgress := context.WithCancel(context.Background())
 	defer stopProgress()
 	if r.recorder != nil && connectionID != "" {
-		go r.flushConnectionProgress(progressCtx, connectionID, tunnel, &ingressBytes, &egressBytes)
+		go r.flushConnectionProgress(progressCtx, connectionID, tunnel, &ingressBytes, &egressBytes, remoteConn, bridgeConn)
 	}
 
 	go func() {
@@ -434,6 +434,8 @@ func (r *Runtime) flushConnectionProgress(
 	tunnel domain.Tunnel,
 	ingressBytes *atomic.Int64,
 	egressBytes *atomic.Int64,
+	remoteConn net.Conn,
+	bridgeConn net.Conn,
 ) {
 	ticker := time.NewTicker(connectionProgressFlushInterval)
 	defer ticker.Stop()
@@ -462,6 +464,18 @@ func (r *Runtime) flushConnectionProgress(
 			cancel()
 			if err != nil {
 				log.Printf("update tunnel connection progress failed: tunnel=%s err=%v", tunnel.ID, err)
+				continue
+			}
+			if r.authorizer != nil {
+				authorizeCtx, authorizeCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				authorizeErr := r.authorizer.AuthorizeTunnelOpen(authorizeCtx, tunnel.UserID)
+				authorizeCancel()
+				if authorizeErr != nil {
+					log.Printf("tcp tunnel closed by traffic quota: tunnel=%s user=%s err=%v", tunnel.ID, tunnel.UserID, authorizeErr)
+					_ = remoteConn.Close()
+					_ = bridgeConn.Close()
+					return
+				}
 			}
 		}
 	}

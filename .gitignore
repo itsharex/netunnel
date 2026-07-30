@@ -57,7 +57,6 @@ messages/
 
 # Deploy artifacts
 .deploy-artifacts/
-deploy/
 
 # Workspace root node_modules
 node_modules/

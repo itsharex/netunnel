@@ -13,5 +13,5 @@ export const zhNavbar = defineNavbarConfig([
   { text: '使用文档', link: '/docs/' },
   { text: '场景教程', link: '/tutorials/' },
   { text: '常见问题', link: '/faq/' },
-  { text: '定价说明', link: '/pricing/' },
+  { text: '免费使用', link: '/pricing/' },
 ])

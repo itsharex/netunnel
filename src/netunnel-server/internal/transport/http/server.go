@@ -1004,6 +1004,10 @@ func (s *Server) handlePublicHTTP(w http.ResponseWriter, r *http.Request) {
 	authorizeStartedAt := time.Now()
 	if err := s.billingSvc.AuthorizeTunnelOpen(r.Context(), target.Tunnel.UserID); err != nil {
 		log.Printf("public http billing denied: host=%s tunnel=%s user=%s took=%s err=%v", host, target.Tunnel.ID, target.Tunnel.UserID, time.Since(authorizeStartedAt), err)
+		if errors.Is(err, service.ErrMonthlyTrafficQuotaExceeded) {
+			writeError(w, http.StatusTooManyRequests, err.Error())
+			return
+		}
 		if errors.Is(err, service.ErrInsufficientBalance) {
 			writeError(w, http.StatusPaymentRequired, err.Error())
 			return

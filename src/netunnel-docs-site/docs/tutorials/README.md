@@ -118,4 +118,4 @@
 - 想先跑通体验：进入 [快速开始](../quickstart/README.md)
 - 想看功能文档：进入 [使用文档](../docs/README.md)
 - 想看问题排查：进入 [常见问题](../faq/README.md)
-- 想了解价格：进入 [定价说明](../pricing/README.md)
+- 想了解使用政策：进入 [免费使用](../pricing/README.md)
